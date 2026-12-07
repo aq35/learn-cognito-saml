@@ -1,0 +1,42 @@
+{
+  "name": "learn-cognito-saml",
+  "version": "0.1.0",
+  "private": true,
+  "bin": {
+    "app": "bin/app.js"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "test": "jest",
+    "synth": "cdk synth",
+    "deploy": "cdk deploy --outputs-file cdk-outputs.json",
+    "destroy": "cdk destroy",
+    "local-idp:env": "ts-node scripts/local-idp-env.ts",
+    "idp:metadata": "ts-node scripts/fetch-local-idp-metadata.ts",
+    "seed": "ts-node scripts/seed.ts",
+    "login": "ts-node scripts/local-login.ts",
+    "api": "ts-node scripts/call-api.ts",
+    "revoke": "ts-node scripts/revoke-user.ts"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.278.0",
+    "constructs": "^10.8.1",
+    "source-map-support": "^0.5.21"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "^3.1185.0",
+    "@aws-sdk/client-dynamodb": "^3.1185.0",
+    "@aws-sdk/client-verifiedpermissions": "^3.1185.0",
+    "@aws-sdk/lib-dynamodb": "^3.1185.0",
+    "@cedar-policy/cedar-wasm": "^4.15.0",
+    "@types/aws-lambda": "^8.10.164",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.20.7",
+    "aws-cdk": "^2.1149.0",
+    "esbuild": "^0.28.2",
+    "jest": "^30.5.2",
+    "ts-jest": "^29.4.15",
+    "ts-node": "^10.9.2",
+    "typescript": "~5.9"
+  }
+}

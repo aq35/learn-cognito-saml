@@ -1,0 +1,12 @@
+# Step 1 用のローカル SAML IdP（SimpleSAMLphp）
+# Cognito から IdP へ直接通信は発生しない（ブラウザ経由のリダイレクト + POST のみ）ので localhost で動く。
+# メタデータは URL ではなくファイルで Cognito に渡す（npm run idp:metadata）。
+services:
+  saml-idp:
+    image: kristophjunge/test-saml-idp:1.15
+    ports:
+      - "8080:8080"
+    env_file: .env   # npm run local-idp:env で生成（Cognito の Entity ID / ACS URL）
+    volumes:
+      - ./authsources.php:/var/www/simplesamlphp/config/authsources.php:ro
+      - ./saml20-sp-remote.php:/var/www/simplesamlphp/metadata/saml20-sp-remote.php:ro

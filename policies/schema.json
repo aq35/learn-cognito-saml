@@ -1,0 +1,48 @@
+{
+  "SaasApp": {
+    "commonTypes": {
+      "RequestContext": {
+        "type": "Record",
+        "attributes": {
+          "hour": { "type": "Long", "required": true },
+          "is_weekday": { "type": "Boolean", "required": true }
+        }
+      }
+    },
+    "entityTypes": {
+      "User": {
+        "memberOfTypes": ["Role"],
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "sub": { "type": "String", "required": true },
+            "tenant_id": { "type": "String", "required": true },
+            "department": { "type": "String", "required": true }
+          }
+        }
+      },
+      "Role": {},
+      "Document": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "tenant_id": { "type": "String", "required": true },
+            "department": { "type": "String", "required": true },
+            "owner_sub": { "type": "String", "required": true }
+          }
+        }
+      }
+    },
+    "actions": {
+      "ReadDocument": {
+        "appliesTo": { "principalTypes": ["User"], "resourceTypes": ["Document"], "context": { "type": "RequestContext" } }
+      },
+      "UpdateDocument": {
+        "appliesTo": { "principalTypes": ["User"], "resourceTypes": ["Document"], "context": { "type": "RequestContext" } }
+      },
+      "DeleteDocument": {
+        "appliesTo": { "principalTypes": ["User"], "resourceTypes": ["Document"], "context": { "type": "RequestContext" } }
+      }
+    }
+  }
+}
