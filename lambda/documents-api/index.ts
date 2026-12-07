@@ -8,12 +8,16 @@
  *   4. ALLOW なら処理、DENY なら 403
  *
  * アプリコードには「誰が何をできるか」の if 文が一切ない。ルールはすべて policies/*.cedar にある。
+ *
+ * 比較用に /casl/documents/{id} も用意している。こちらは 3 の代わりに
+ * アプリ内の CASL（casl-ability.ts）で同じルールを判定する（パターンB）。
  */
 import type { APIGatewayProxyHandlerV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { IsAuthorizedWithTokenCommand, VerifiedPermissionsClient } from '@aws-sdk/client-verifiedpermissions';
-import { buildRequestContext } from './context';
+import { authorizeWithCasl, CaslDecision, userFromJwtClaims } from './casl-ability';
+import { buildRequestContext, RequestContext } from './context';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const avp = new VerifiedPermissionsClient({});
@@ -21,11 +25,20 @@ const TABLE_NAME = process.env.TABLE_NAME!;
 const POLICY_STORE_ID = process.env.POLICY_STORE_ID!;
 const NAMESPACE = 'SaasApp';
 
-const ACTION_BY_METHOD: Record<string, string> = {
-  GET: 'ReadDocument',
-  PUT: 'UpdateDocument',
-  DELETE: 'DeleteDocument',
+const ACTION_BY_METHOD: Record<string, { cedar: string; casl: 'read' | 'update' | 'delete' }> = {
+  GET: { cedar: 'ReadDocument', casl: 'read' },
+  PUT: { cedar: 'UpdateDocument', casl: 'update' },
+  DELETE: { cedar: 'DeleteDocument', casl: 'delete' },
 };
+
+interface Decision {
+  engine: 'avp' | 'casl';
+  decision: string | undefined;
+  determiningPolicies: string[];
+  errors?: string[];
+  elapsedMs: number;
+  context: RequestContext;
+}
 
 interface DocumentItem {
   pk: string;
@@ -63,48 +76,19 @@ export const handler: APIGatewayProxyHandlerV2WithJWTAuthorizer = async (event) 
   const doc = Item as DocumentItem | undefined;
   if (!doc) return json(404, { message: 'not found' });
 
-  const accessToken = (event.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
   const context = buildRequestContext(new Date());
+  const engine = event.routeKey.includes('/casl/') ? 'casl' : 'avp';
+  const started = Date.now();
+  const result =
+    engine === 'casl'
+      ? caslResult(authorizeWithCasl(userFromJwtClaims(claims), action.casl, { id: documentId, ...doc }, context))
+      : await authorizeWithAvp(event.headers.authorization ?? '', action.cedar, documentId, doc, context);
 
-  const decision = await avp.send(
-    new IsAuthorizedWithTokenCommand({
-      policyStoreId: POLICY_STORE_ID,
-      // principal はトークンから AVP が自動生成する（SaasApp::User::"<userPoolId>|<sub>"）
-      // cognito:groups は SaasApp::Role の親エンティティになる
-      accessToken,
-      action: { actionType: `${NAMESPACE}::Action`, actionId: action },
-      resource: { entityType: `${NAMESPACE}::Document`, entityId: documentId },
-      context: {
-        contextMap: {
-          hour: { long: context.hour },
-          is_weekday: { boolean: context.is_weekday },
-        },
-      },
-      entities: {
-        entityList: [
-          {
-            identifier: { entityType: `${NAMESPACE}::Document`, entityId: documentId },
-            attributes: {
-              tenant_id: { string: doc.tenant_id },
-              department: { string: doc.department },
-              owner_sub: { string: doc.owner_sub },
-            },
-          },
-        ],
-      },
-    }),
-  );
+  // 学習用に判定理由・所要時間をログとレスポンスに出す（本番ではレスポンスには出さないこと）
+  const debug: Decision = { engine, ...result, elapsedMs: Date.now() - started, context };
+  console.log(JSON.stringify({ action: action.cedar, documentId, sub: claims.sub, ...debug }));
 
-  // 学習用に判定理由をログとレスポンスに出す（本番ではレスポンスには出さないこと）
-  const debug = {
-    decision: decision.decision,
-    determiningPolicies: decision.determiningPolicies?.map((p) => p.policyId),
-    errors: decision.errors?.map((e) => e.errorDescription),
-    context,
-  };
-  console.log(JSON.stringify({ action, documentId, sub: claims.sub, ...debug }));
-
-  if (decision.decision !== 'ALLOW') return json(403, { message: 'forbidden', debug });
+  if (debug.decision !== 'ALLOW') return json(403, { message: 'forbidden', debug });
 
   switch (method) {
     case 'GET':
@@ -128,6 +112,54 @@ export const handler: APIGatewayProxyHandlerV2WithJWTAuthorizer = async (event) 
       return json(405, { message: 'method not allowed' });
   }
 };
+
+/** パターンB の結果を AVP と同じ形に揃える（レスポンスを並べて比較しやすくするため） */
+function caslResult(r: CaslDecision): Omit<Decision, 'engine' | 'elapsedMs' | 'context'> {
+  return { decision: r.decision, determiningPolicies: r.determiningRule ? [r.determiningRule] : [] };
+}
+
+/** パターンA: Verified Permissions に問い合わせる */
+async function authorizeWithAvp(
+  authorizationHeader: string,
+  action: string,
+  documentId: string,
+  doc: DocumentItem,
+  context: RequestContext,
+): Promise<Omit<Decision, 'engine' | 'elapsedMs' | 'context'>> {
+  const res = await avp.send(
+    new IsAuthorizedWithTokenCommand({
+      policyStoreId: POLICY_STORE_ID,
+      // principal はトークンから AVP が自動生成する（SaasApp::User::"<userPoolId>|<sub>"）
+      // cognito:groups は SaasApp::Role の親エンティティになる
+      accessToken: authorizationHeader.replace(/^Bearer\s+/i, ''),
+      action: { actionType: `${NAMESPACE}::Action`, actionId: action },
+      resource: { entityType: `${NAMESPACE}::Document`, entityId: documentId },
+      context: {
+        contextMap: {
+          hour: { long: context.hour },
+          is_weekday: { boolean: context.is_weekday },
+        },
+      },
+      entities: {
+        entityList: [
+          {
+            identifier: { entityType: `${NAMESPACE}::Document`, entityId: documentId },
+            attributes: {
+              tenant_id: { string: doc.tenant_id },
+              department: { string: doc.department },
+              owner_sub: { string: doc.owner_sub },
+            },
+          },
+        ],
+      },
+    }),
+  );
+  return {
+    decision: res.decision,
+    determiningPolicies: res.determiningPolicies?.map((p) => p.policyId ?? '') ?? [],
+    errors: res.errors?.map((e) => e.errorDescription ?? ''),
+  };
+}
 
 function stripKeys(doc: DocumentItem) {
   const { pk: _pk, sk: _sk, ...rest } = doc;

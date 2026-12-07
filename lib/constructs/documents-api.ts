@@ -72,10 +72,13 @@ export class DocumentsApi extends Construct {
     });
     const integration = new HttpLambdaIntegration('DocumentsIntegration', fn);
     this.api.addRoutes({ path: '/me', methods: [apigwv2.HttpMethod.GET], integration });
-    this.api.addRoutes({
-      path: '/documents/{id}',
-      methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.DELETE],
-      integration,
-    });
+    // パターンA: Verified Permissions で認可 / パターンB: アプリ内の CASL で認可（同じ Lambda、同じルール）
+    for (const path of ['/documents/{id}', '/casl/documents/{id}']) {
+      this.api.addRoutes({
+        path,
+        methods: [apigwv2.HttpMethod.GET, apigwv2.HttpMethod.PUT, apigwv2.HttpMethod.DELETE],
+        integration,
+      });
+    }
   }
 }

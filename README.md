@@ -25,9 +25,10 @@ SAML案件が来たときの強力なカンニングペーパー。
 | `lib/constructs/authorization.ts` | AVP ポリシーストア / Cognito アイデンティティソース / ポリシー登録 | 3 |
 | `policies/` | Cedar スキーマと **ポリシー本体**（1ファイル1ポリシー） | 3 |
 | `lib/constructs/documents-api.ts`, `lambda/documents-api/` | AVP に認可を任せるサンプル API | 3 |
+| `lambda/documents-api/casl-ability.ts` | **パターンB**: 同じルールをアプリ内の CASL で書いた版 | 3 |
 | `local-idp/` | Docker で動くテスト用 SAML IdP（SimpleSAMLphp） | 1 |
 | `scripts/` | IdP 設定・ログイン（PKCE）・API 呼び出し・シード・失効の補助スクリプト | 全部 |
-| `test/` | Lambda ロジック / **Cedar ポリシー（AWS 不要）** / CDK テンプレートのテスト | 全部 |
+| `test/` | Lambda ロジック / **Cedar ポリシー（AWS 不要）** / **Cedar と CASL の一致検証** / CDK テンプレートのテスト | 全部 |
 
 ## 前提
 
@@ -162,8 +163,45 @@ npx jest test/cedar-policies.test.ts
 `@cedar-policy/cedar-wasm` で、AVP と同じ Cedar エンジンを AWS なしで実行します。
 STRICT モードのスキーマ検証（AVP の登録時チェックと同じ）もここで走るので、属性名のタイポはデプロイ前に分かります。
 
-> **ABAC の代替（パターン B）**：AVP を使わない場合は、アプリ側で CASL（Node.js）や Casbin（Go/Python）を使い、
-> 同じく JWT の `tenant_id` / `department` と リソース属性で判定します。「ルールをコードの外に出す」発想は共通です。
+### パターンB: アプリ内の CASL で同じルールを書く
+
+`lambda/documents-api/casl-ability.ts` に、`policies/*.cedar` と **同じルール** を CASL で書いています。
+各ルールの `.because()` には対応する Cedar ポリシー名を入れてあるので、1 対 1 で見比べられます。
+
+API も並べて叩けます（同じ Lambda、同じトークン。違うのは認可エンジンだけ）:
+
+```bash
+npm run api -- GET /documents/doc-sales-1        # パターンA: Verified Permissions
+npm run api -- GET /casl/documents/doc-sales-1   # パターンB: CASL
+```
+
+レスポンスの `debug` に `engine` / `determiningPolicies` / `elapsedMs` が出るので、判定理由と所要時間を比較できます。
+
+```bash
+npx jest test/authz-engines.test.ts
+```
+
+同じシナリオ表を両エンジンに流し、さらに **ユーザー × 操作 × ドキュメント × 時間帯の全 108 通り** で判定が一致することを検証しています。
+
+| 観点 | パターンA: AVP (Cedar) | パターンB: CASL |
+| --- | --- | --- |
+| ルールの置き場所 | `policies/*.cedar`（コードの外） | TypeScript のコード |
+| ルール変更 | ポリシーの更新だけ（**アプリの再デプロイ不要**）。テナントごとのポリシーも足せる | アプリの再デプロイが必要 |
+| forbid の扱い | 言語仕様で **forbid が常に勝つ**（順序は無関係） | **後に書いたルールが勝つ**。`cannot` は最後に書く（↓の罠） |
+| 時間帯などの条件 | `context` を渡してポリシー内で判定 | ルールを足すかどうかを JS の `if` で判定 |
+| 型・スキーマ検証 | STRICT スキーマで、登録時に属性名のタイポを検出 | TypeScript の型（条件オブジェクトの中身までは弱い） |
+| 判定理由 | 該当した **すべての** permit/forbid の ID | 決め手になったルール 1 つ（`relevantRuleFor`） |
+| レイテンシ / コスト | ネットワーク往復あり。リクエスト課金 | メモリ内で完結。追加コストなし |
+| 監査 | CloudTrail のデータイベントで判定を記録できる | 自前でログを出す |
+| フロントエンドでの利用 | 不可（サーバー側で問い合わせ） | 同じ ability をブラウザで使い、ボタンの出し分けに流用できる |
+| 「一覧で見られるものだけ取得」 | 1 件ずつ判定が基本 | `@casl/mongoose` 等でルールをクエリ条件に変換できる |
+
+**どちらを選ぶか**：テナントごとにルールが変わる・監査要件が強い・ルールを非エンジニアも含めて管理したい → AVP。
+ルールが全テナント共通・レイテンシ重視・UI の出し分けにも使いたい → CASL。
+Go / Python なら CASL の代わりに Casbin が定番です。
+
+> ⚠️ **CASL の罠**：`cannot`（テナント分離）を `can` より **前** に書くと、後の `can('manage')` に上書きされてテナント越境できてしまいます。
+> `test/authz-engines.test.ts` の「【罠】」テストで実際に再現しています。
 
 ## Step 4: マルチテナント運用
 
@@ -207,6 +245,7 @@ npm run revoke -- --username CompanyA_alice@company-a.example --disable  # ユ�
 | Pre Token Lambda がタイムアウト | Cognito トリガーは **5 秒** 固定。DB 呼び出しは最小限に（必要ならキャッシュ） |
 | 別企業のテナントに入れてしまう | `tenant_id` を IdP の属性から取っている。**IdP 名から決める**（このリポジトリの方式） |
 | IdP の証明書更新でログイン不能 | メタデータを **ファイル** で登録している場合、IdP の署名証明書が更新されたら再登録が必要。証明書の期限を監視する |
+| HTTP API で `cognito:groups` が配列にならない | JWT オーソライザーは配列クレームを `"[a b]"` という **文字列** で渡す。自前でパースする（`userFromJwtClaims`） |
 | ユーザーが自分の権限属性を書き換え | `custom:tenant_id` などをクライアントの `writeAttributes` に入れない |
 
 ## 後片付け
