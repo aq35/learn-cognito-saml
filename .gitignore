@@ -1,0 +1,12 @@
+node_modules/
+cdk.out/
+*.js
+!jest.config.js
+*.d.ts
+.env
+# ローカルIdPから取得したメタデータ（環境依存）
+config/idp-metadata/*.xml
+!config/idp-metadata/.gitkeep
+cdk-outputs.json
+.tokens.json
+local-idp/.env
