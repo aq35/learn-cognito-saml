@@ -5,12 +5,13 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as cedar from '@cedar-policy/cedar-wasm/nodejs';
-import { loadPolicyFiles, POLICIES_DIR } from '../lib/constructs/authorization';
+import { bindUserPoolId, loadPolicyFiles, POLICIES_DIR } from '../lib/constructs/authorization';
 import { authorizeWithCasl, AuthUser, DocumentAttrs } from '../lambda/documents-api/casl-ability';
 import type { RequestContext } from '../lambda/documents-api/context';
 
 export const schema = JSON.parse(fs.readFileSync(path.join(POLICIES_DIR, 'schema.json'), 'utf8'));
-export const policies = Object.fromEntries(loadPolicyFiles().map((p) => [p.name, p.statement]));
+const POOL = 'ap-northeast-1_XXXX';
+export const policies = Object.fromEntries(loadPolicyFiles().map((p) => [p.name, bindUserPoolId(p.statement, POOL)]));
 
 export type ActionName = 'read' | 'update' | 'delete';
 const CEDAR_ACTION: Record<ActionName, string> = { read: 'ReadDocument', update: 'UpdateDocument', delete: 'DeleteDocument' };
@@ -39,26 +40,25 @@ export interface Result {
   reasons: string[];
 }
 
-const POOL = 'ap-northeast-1_XXXX';
-
-/** パターンA: AVP が内部でやること（トークン → principal エンティティ化）を再現して Cedar で判定 */
+/** パターンA: AVP が内部でやること（アクセストークン → principal と context.token）を再現して Cedar で判定 */
 export function cedarAuthorize(user: AuthUser, action: ActionName, doc: DocumentAttrs, context = BUSINESS_HOURS): Result {
   const principal = { type: 'SaasApp::User', id: `${POOL}|${user.sub}` };
   const result = cedar.isAuthorized({
     principal,
     action: { type: 'SaasApp::Action', id: CEDAR_ACTION[action] },
     resource: { type: 'SaasApp::Document', id: doc.id },
-    context: { ...context },
+    // アクセストークンのクレームは、AVP では context.token に入る
+    context: { ...context, token: { sub: user.sub, tenant_id: user.tenant_id, department: user.department } },
     schema,
     validateRequest: true,
     policies: { staticPolicies: policies },
     entities: [
       {
         uid: principal,
-        attrs: { sub: user.sub, tenant_id: user.tenant_id, department: user.department },
-        parents: user.roles.map((g) => ({ type: 'SaasApp::Role', id: g })),
+        attrs: {},
+        parents: user.roles.map((g) => ({ type: 'SaasApp::Role', id: `${POOL}|${g}` })),
       },
-      ...user.roles.map((g) => ({ uid: { type: 'SaasApp::Role', id: g }, attrs: {}, parents: [] })),
+      ...user.roles.map((g) => ({ uid: { type: 'SaasApp::Role', id: `${POOL}|${g}` }, attrs: {}, parents: [] })),
       {
         uid: { type: 'SaasApp::Document', id: doc.id },
         attrs: { tenant_id: doc.tenant_id, department: doc.department, owner_sub: doc.owner_sub },

@@ -4,4 +4,4 @@ permit (
   action in [SaasApp::Action::"ReadDocument", SaasApp::Action::"UpdateDocument"],
   resource
 )
-when { resource.owner_sub == principal.sub };
+when { resource.owner_sub == context.token.sub };

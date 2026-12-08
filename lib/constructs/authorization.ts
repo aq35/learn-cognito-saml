@@ -15,6 +15,16 @@ export function loadPolicyFiles(dir = POLICIES_DIR): { name: string; statement: 
     .map((f) => ({ name: f.replace(/\.cedar$/, ''), statement: fs.readFileSync(path.join(dir, f), 'utf8') }));
 }
 
+/**
+ * AVP が Cognito のグループから作るロールの ID は "<userPoolId>|<グループ名>"。
+ * プール ID はデプロイするまで決まらないので、.cedar にはこの目印を書いて置き換える。
+ */
+export const USER_POOL_ID_PLACEHOLDER = '__USER_POOL_ID__';
+
+export function bindUserPoolId(statement: string, userPoolId: string): string {
+  return statement.split(USER_POOL_ID_PLACEHOLDER).join(userPoolId);
+}
+
 export interface AuthorizationProps {
   userPool: cognito.IUserPool;
   client: cognito.IUserPoolClient;
@@ -43,13 +53,14 @@ export class Authorization extends Construct {
 
     new verifiedpermissions.CfnIdentitySource(this, 'CognitoIdentitySource', {
       policyStoreId: this.policyStore.attrPolicyStoreId,
-      // トークンの sub → SaasApp::User::"<userPoolId>|<sub>"、クレーム → User の属性
+      // トークンの sub → SaasApp::User::"<userPoolId>|<sub>"。
+      // アクセストークンのクレームは User の属性ではなく context.token に入る
       principalEntityType: 'SaasApp::User',
       configuration: {
         cognitoUserPoolConfiguration: {
           userPoolArn: props.userPool.userPoolArn,
           clientIds: [props.client.userPoolClientId],
-          // cognito:groups の各値 → SaasApp::Role::"<group>"、User はその Role の「メンバー」になる
+          // cognito:groups の各値 → SaasApp::Role::"<userPoolId>|<group>"、User はその Role の「メンバー」になる
           groupConfiguration: { groupEntityType: 'SaasApp::Role' },
         },
       },
@@ -58,7 +69,7 @@ export class Authorization extends Construct {
     for (const policy of loadPolicyFiles()) {
       new verifiedpermissions.CfnPolicy(this, `Policy-${policy.name}`, {
         policyStoreId: this.policyStore.attrPolicyStoreId,
-        definition: { static: { description: policy.name, statement: policy.statement } },
+        definition: { static: { description: policy.name, statement: bindUserPoolId(policy.statement, props.userPool.userPoolId) } },
       });
     }
   }

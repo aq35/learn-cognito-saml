@@ -83,3 +83,9 @@ test('Verified Permissions: STRICT ポリシーストア + Cognito アイデン�
   });
   template.resourceCountIs('AWS::VerifiedPermissions::Policy', 5);
 });
+
+test('ポリシーのロール ID にはユーザープール ID が埋め込まれる', () => {
+  const policies = JSON.stringify(template.findResources('AWS::VerifiedPermissions::Policy'));
+  expect(policies).not.toContain('__USER_POOL_ID__');
+  expect(policies).toContain('|admin');
+});

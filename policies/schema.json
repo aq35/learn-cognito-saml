@@ -4,6 +4,15 @@
       "RequestContext": {
         "type": "Record",
         "attributes": {
+          "token": {
+            "type": "Record",
+            "required": true,
+            "attributes": {
+              "sub": { "type": "String", "required": true },
+              "tenant_id": { "type": "String", "required": true },
+              "department": { "type": "String", "required": true }
+            }
+          },
           "hour": { "type": "Long", "required": true },
           "is_weekday": { "type": "Boolean", "required": true }
         }
@@ -11,15 +20,7 @@
     },
     "entityTypes": {
       "User": {
-        "memberOfTypes": ["Role"],
-        "shape": {
-          "type": "Record",
-          "attributes": {
-            "sub": { "type": "String", "required": true },
-            "tenant_id": { "type": "String", "required": true },
-            "department": { "type": "String", "required": true }
-          }
-        }
+        "memberOfTypes": ["Role"]
       },
       "Role": {},
       "Document": {

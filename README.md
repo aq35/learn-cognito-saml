@@ -148,8 +148,8 @@ npm run seed -- --owner-sub <dave の sub>
 | トークン | Cedar |
 | --- | --- |
 | `sub` | principal = `SaasApp::User::"<UserPoolId>\|<sub>"` |
-| クレーム `tenant_id`, `department`, `sub` | `principal.tenant_id` など（スキーマに宣言したものだけ） |
-| `cognito:groups` の各値 | 親エンティティ `SaasApp::Role::"<group>"` → `principal in SaasApp::Role::"admin"` |
+| アクセストークンのクレーム `tenant_id`, `department`, `sub` | `context.token.tenant_id` など（`principal` の属性にはならない。属性になるのは ID トークンを渡した場合） |
+| `cognito:groups` の各値 | 親エンティティ `SaasApp::Role::"<UserPoolId>\|<group>"` → `.cedar` では `__USER_POOL_ID__\|admin` と書き、CDK がデプロイ時に置き換える |
 
 リソース（ドキュメント）の属性はトークンに入っていないので、API の Lambda が DB から引いて `entities` として渡します。
 時刻のようなリクエストごとの条件は `context` として渡します。
@@ -247,6 +247,48 @@ npm run revoke -- --username CompanyA_alice@company-a.example --disable  # ユ�
 | IdP の証明書更新でログイン不能 | メタデータを **ファイル** で登録している場合、IdP の署名証明書が更新されたら再登録が必要。証明書の期限を監視する |
 | HTTP API で `cognito:groups` が配列にならない | JWT オーソライザーは配列クレームを `"[a b]"` という **文字列** で渡す。自前でパースする（`userFromJwtClaims`） |
 | ユーザーが自分の権限属性を書き換え | `custom:tenant_id` などをクライアントの `writeAttributes` に入れない |
+
+## 実験メモ（2026-12-08、東京リージョンで実施）
+
+ローカルテストは全件通っていたのに、実際の AWS では Verified Permissions の経路が**すべて DENY** になりました。ここが一番の学びです。
+
+### わかったこと
+
+1. **アクセストークンのクレームは `principal` の属性にならない**
+   `IsAuthorizedWithToken` にアクセストークンを渡すと、クレームは `context.token` に入ります。`principal.tenant_id` と書くと「属性が無い」エラーになります（`principal` の属性になるのは ID トークンを渡した場合）。
+2. **Cognito グループ由来のロール ID は `<UserPoolId>|<グループ名>`**
+   `SaasApp::Role::"manager"` では一致しません。**エラーも出ずに DENY になる**ので気づきにくいです。
+3. **ローカルの Cedar テストは「AWS がこう渡すはず」という前提しか検証できない**
+   テストの前提（`test/authz-fixtures.ts`）が間違っていると、全件通っても本番で動きません。デプロイ後に実際のトークンで ALLOW になるケースを必ず確認します。DENY だけの確認では不十分です。
+4. **同じ時点で CASL（`/casl/`）の経路は正しく動いた**
+   2 つの経路を並べて叩くと、「トークンの中身の問題」か「AVP への渡し方の問題」かを切り分けられます。
+
+### 詰まった点
+
+| 症状 | 原因 | 対処 |
+| --- | --- | --- |
+| 初回デプロイが `Invalid request provided: AWS::Cognito::UserPoolDomain` で失敗 | ドメインプレフィックスに予約語 `cognito` が含まれていた | 既定値を `learn-saml-<アカウントID>` に変更（`bin/app.ts`）。`ROLLBACK_COMPLETE` のスタックは削除してから再デプロイ |
+| 自部署の閲覧まで 403。`does not have the attribute tenant_id` | わかったこと 1 | ポリシーとスキーマを `context.token.*` に変更 |
+| 属性エラーが消えても DENY のまま | わかったこと 2 | `.cedar` に `__USER_POOL_ID__\|manager` と書き、CDK がデプロイ時に置き換える |
+| 再デプロイが `You can't change the principal referenced in the scope of an existing policy` で失敗 | AVP は既存ポリシーのスコープの `principal` を変更できない | 該当の `.cedar`（10 と 30）を一時的に外してデプロイ → 戻してもう一度デプロイ。新規デプロイでは起きない |
+| IdP の `docker compose up` が 10 分以上進まない | `docker-credential-desktop` が応答せず、イメージ取得が始まらなかった（根本原因は未調査） | 公開イメージなので、空の `DOCKER_CONFIG` と `DOCKER_HOST` を指定して `docker pull` |
+
+テスト用 IdP は固定パスワードの古いイメージです。`local-idp/docker-compose.yml` のままだと LAN にも公開されるので、ポートを `127.0.0.1:8080:8080` にして起動するのが安全です。
+
+### AWS で確認できたこと / まだのこと
+
+確認済み（19:38 JST、`alice` と `carol`。AVP と CASL の結果は一致）:
+
+| ユーザー | 操作 | 結果 |
+| --- | --- | --- |
+| alice（sales / manager） | 自部署の閲覧 | ALLOW |
+| alice | 他部署・他テナントの閲覧、削除、営業時間外の編集 | DENY |
+| carol（admin） | sales のドキュメントの閲覧・編集 | ALLOW |
+| carol | 他テナントの閲覧・削除 | DENY |
+
+未確認: 営業時間内の manager の編集、作成者本人（ReBAC）、メールドメインでの IdP 自動選択、トークン失効。ログインはブラウザの代わりにスクリプトで通したため、ブラウザでの操作も未確認です。
+
+---
 
 ## 後片付け
 
